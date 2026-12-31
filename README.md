@@ -10,6 +10,7 @@ Churchill Downs Derby Day (May 3, 2025) and Keeneland Breeders' Cup Saturday (Oc
   Official scratches and also-eligibles are pre-applied on these two past cards; Restore brings them back.
 - Weights panel (saved in your browser). Pace fit is off by default.
 - Race simulation: pick a point in the race (start, first turn, backstretch, far turn, quarter pole, stretch, finish) and see each horse's expected spot on the track, a close-up of the pack, and simulated win chances. "One run" shows a single random race; "Most likely" shows the average of 1,500 runs.
+- **PDF upload**: import a TVG/Equibase past-performances PDF. Text is extracted in the browser (pdf.js) and parsed into the same card format. Uploaded cards stay in your browser storage until you remove them.
 
 ## Deploy to Vercel
 1. Create a new empty GitHub repo and upload the contents of this folder (not the zip itself).
@@ -25,10 +26,14 @@ Replace the whole repo contents with this folder and delete the old `src/data/ca
 ## Where things live
 - `src/data/cards.json`: parsed cards (swap in new cards here).
 - `src/lib/score.ts`: scoring model. `src/lib/pace.ts`: running-style and pace-matchup rules.
+- `src/lib/parsePp.ts`: client-side PDF text extraction + Equibase PP parser + feature scoring for uploads.
 - `src/lib/sim.ts`: simulation engine. `src/lib/track.ts`: oval geometry and call points.
 - `src/App.tsx`, `src/SimPanel.tsx`, `src/styles.css`: the interface.
 - `scripts/simtest.ts`: backtests the simulation (`npx esbuild scripts/simtest.ts --bundle --platform=node --outfile=/tmp/simtest.cjs && node /tmp/simtest.cjs`).
 - `tools/`: Python used to parse the PDFs, score and backtest. Reference only; paths are hardcoded to the build sandbox.
 
+## PDF upload notes
+Parsing quality depends on the PDF text layer. Dense multi-column layouts may miss some past races or speed figures; you can still scratch horses and re-score. Best results: standard Equibase/TVG PP products similar to the sample cards.
+
 ## Not built yet
-PDF upload, live odds entry, results import, wet-track and pedigree factors.
+Live odds entry, results import, wet-track and pedigree factors.
