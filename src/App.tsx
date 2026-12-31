@@ -10,7 +10,7 @@ import SimPanel from './SimPanel'
 const bundled = raw as unknown as CardsFile
 const STORE = 'handicapper.settings.v1'
 const SCR = 'handicapper.scratches.v2'
-const UPLOADED = 'handicapper.uploaded.v1'
+const UPLOADED = 'handicapper.uploaded.v2'
 
 function Cloth({ n }: { n: number }) {
   const [bg, fg] = CLOTH[n] ?? ['#888', '#fff']
@@ -116,7 +116,7 @@ export default function App() {
     setUploadStatus('working')
     setUploadMsg(`Reading ${file.name}…`)
     try {
-      const cardData = await parsePpPdf(file)
+      const { card: cardData, warnings } = await parsePpPdf(file)
       if (!cardData.races.length) throw new Error('No races parsed from this PDF.')
       const nHorses = cardData.races.reduce((s, r) => s + r.horses.length, 0)
       setUploaded(prev => {
@@ -128,7 +128,7 @@ export default function App() {
       })
       setRaceIdx(0)
       setUploadStatus('ok')
-      setUploadMsg(`Loaded ${cardData.races.length} races, ${nHorses} horses from ${cardData.meta.track}.`)
+      setUploadMsg(`Loaded ${cardData.races.length} races, ${nHorses} horses from ${cardData.meta.track}.${warnings.length ? ' Check: ' + warnings.join(' ') : ''}`)
     } catch (e: any) {
       setUploadStatus('err')
       setUploadMsg(e?.message || 'Could not parse this PDF.')
