@@ -1,14 +1,16 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import raw from './data/cards.json'
-import type { CardsFile, Factor, Race, Weights } from './lib/types'
+import type { CardData, CardsFile, Factor, Race, Weights } from './lib/types'
 import { FACTORS, FACTOR_LABEL, scoreRace, topCombos, type Scored } from './lib/score'
 import { STYLE_NAME, scenarioText } from './lib/pace'
 import { CLOTH } from './lib/cloth'
+import { parsePpPdf } from './lib/parsePp'
 import SimPanel from './SimPanel'
 
-const data = raw as unknown as CardsFile
+const bundled = raw as unknown as CardsFile
 const STORE = 'handicapper.settings.v1'
 const SCR = 'handicapper.scratches.v2'
+const UPLOADED = 'handicapper.uploaded.v1'
 
 function Cloth({ n }: { n: number }) {
   const [bg, fg] = CLOTH[n] ?? ['#888', '#fff']
@@ -25,6 +27,8 @@ const MODES = [
 function shortName(r: Race) {
   if (r.title.startsWith("Breeders' Cup ")) return r.title.replace("Breeders' Cup ", '').replace('Filly & Mare', 'F&M')
   if (r.title.startsWith('Optional Claiming')) return 'Opt Clm'
+  if (r.title.startsWith('Maiden Claiming')) return 'Md Clm'
+  if (r.title.startsWith('Maiden Special')) return 'MSW'
   return r.title.replace(' Special', '').replace(/ S\.$/, '').replace('Churchill Distaff Turf Mile', 'Distaff Turf Mile').replace('Derby City Distaff', 'Distaff')
 }
 function meta(r: Race) {
@@ -39,26 +43,40 @@ const styleClass = (s: string | null) => (s ? 's-' + s.replace('/', '') : 's-non
 function loadSettings(): { weights: Weights; temp: number } {
   try {
     const s = JSON.parse(localStorage.getItem(STORE) || 'null')
-    if (s && s.weights && typeof s.temp === 'number') return { weights: { ...data.weights, ...s.weights }, temp: s.temp }
+    if (s && s.weights && typeof s.temp === 'number') return { weights: { ...bundled.weights, ...s.weights }, temp: s.temp }
   } catch { /* ignore */ }
-  return { weights: data.weights, temp: data.temperature }
+  return { weights: bundled.weights, temp: bundled.temperature }
 }
 function loadScratches(): Record<string, number[]> {
   try { return JSON.parse(localStorage.getItem(SCR) || '{}') || {} } catch { return {} }
 }
+function loadUploaded(): CardData[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(UPLOADED) || '[]')
+    return Array.isArray(list) ? list : []
+  } catch { return [] }
+}
 
 export default function App() {
-  const [cardIdx, setCardIdx] = useState(data.cards.length - 1)
-  const card = data.cards[cardIdx]
-  const [raceIdx, setRaceIdx] = useState(card.races.length - 1)
+  const [uploaded, setUploaded] = useState<CardData[]>(loadUploaded)
+  const cards = useMemo(() => [...bundled.cards, ...uploaded], [uploaded])
+  const [cardIdx, setCardIdx] = useState(() => Math.max(0, bundled.cards.length + loadUploaded().length - 1))
+  const card = cards[Math.min(cardIdx, cards.length - 1)] ?? cards[0]
+  const [raceIdx, setRaceIdx] = useState(() => (card?.races.length ?? 1) - 1)
   const [mode, setMode] = useState<(typeof MODES)[number]['key']>('win')
   const [openPP, setOpenPP] = useState<number | null>(null)
   const [sheet, setSheet] = useState(false)
   const [{ weights, temp }, setSettings] = useState(loadSettings)
   const [scratches, setScratches] = useState<Record<string, number[]>>(loadScratches)
+  const [uploadStatus, setUploadStatus] = useState<'idle' | 'working' | 'ok' | 'err'>('idle')
+  const [uploadMsg, setUploadMsg] = useState('')
+  const fileRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify({ weights, temp })) } catch { /* ignore */ } }, [weights, temp])
   useEffect(() => { try { localStorage.setItem(SCR, JSON.stringify(scratches)) } catch { /* ignore */ } }, [scratches])
+  useEffect(() => {
+    try { localStorage.setItem(UPLOADED, JSON.stringify(uploaded)) } catch { /* ignore — quota */ }
+  }, [uploaded])
   useEffect(() => { setOpenPP(null) }, [raceIdx, cardIdx])
   useEffect(() => {
     document.querySelector('.tab[aria-pressed="true"]')?.scrollIntoView({ inline: 'center', block: 'nearest' })
@@ -86,7 +104,42 @@ export default function App() {
   const m = MODES.find(x => x.key === mode)!
   const combos = useMemo(() => topCombos(scored.map(s => s.prob), m.k, m.k === 1 ? 3 : 4), [scored, m.k])
   const mm = meta(race)
-  const pickCard = (i: number) => { setCardIdx(i); setRaceIdx(data.cards[i].races.length - 1) }
+  const pickCard = (i: number) => { setCardIdx(i); setRaceIdx(cards[i].races.length - 1) }
+
+  const onUpload = async (file: File | null) => {
+    if (!file) return
+    if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') {
+      setUploadStatus('err')
+      setUploadMsg('Please choose a PDF file (TVG/Equibase past performances).')
+      return
+    }
+    setUploadStatus('working')
+    setUploadMsg(`Reading ${file.name}…`)
+    try {
+      const cardData = await parsePpPdf(file)
+      if (!cardData.races.length) throw new Error('No races parsed from this PDF.')
+      const nHorses = cardData.races.reduce((s, r) => s + r.horses.length, 0)
+      setUploaded(prev => {
+        const without = prev.filter(c => c.id !== cardData.id)
+        const next = [...without, cardData]
+        // Select the newly added card (after bundled cards)
+        setCardIdx(bundled.cards.length + next.length - 1)
+        return next
+      })
+      setRaceIdx(0)
+      setUploadStatus('ok')
+      setUploadMsg(`Loaded ${cardData.races.length} races, ${nHorses} horses from ${cardData.meta.track}.`)
+    } catch (e: any) {
+      setUploadStatus('err')
+      setUploadMsg(e?.message || 'Could not parse this PDF.')
+    }
+  }
+
+  const removeUploaded = (id: string) => {
+    setUploaded(prev => prev.filter(c => c.id !== id))
+    setCardIdx(0)
+    setRaceIdx(0)
+  }
 
   return (
     <div className="app">
@@ -95,14 +148,48 @@ export default function App() {
           <h1>Handicapper</h1>
           <p className="sub">{card.meta.track}, {card.meta.date}</p>
         </div>
-        <button className="ghost" onClick={() => setSheet(true)}>Weights</button>
+        <div className="top-actions">
+          <input
+            ref={fileRef}
+            type="file"
+            accept="application/pdf,.pdf"
+            className="file-input"
+            onChange={e => onUpload(e.target.files?.[0] ?? null)}
+          />
+          <button
+            className="ghost"
+            disabled={uploadStatus === 'working'}
+            onClick={() => fileRef.current?.click()}
+          >
+            {uploadStatus === 'working' ? 'Parsing…' : 'Upload PDF'}
+          </button>
+          <button className="ghost" onClick={() => setSheet(true)}>Weights</button>
+        </div>
       </header>
+      {uploadMsg && (
+        <div className={`upload-banner ${uploadStatus}`} role="status">
+          <span>{uploadMsg}</span>
+          {uploadStatus !== 'working' && (
+            <button className="linkbtn" onClick={() => { setUploadMsg(''); setUploadStatus('idle') }}>Dismiss</button>
+          )}
+        </div>
+      )}
 
-      {data.cards.length > 1 && (
+      {cards.length > 1 && (
         <div className="cardpick" role="group" aria-label="Card">
-          {data.cards.map((c, i) => (
-            <button key={c.id} aria-pressed={i === cardIdx} onClick={() => pickCard(i)}>{c.meta.track} {c.meta.date.slice(-4)}</button>
-          ))}
+          {cards.map((c, i) => {
+            const isUp = uploaded.some(u => u.id === c.id)
+            return (
+              <span key={c.id} className="cardpick-item">
+                <button aria-pressed={i === cardIdx} onClick={() => pickCard(i)}>
+                  {c.meta.track} {c.meta.date.slice(-4)}{isUp ? ' · up' : ''}
+                </button>
+                {isUp && i === cardIdx && (
+                  <button className="card-remove" title="Remove uploaded card" onClick={() => removeUploaded(c.id)}>×</button>
+                )}
+              </span>
+            )
+          })}
         </div>
       )}
 
