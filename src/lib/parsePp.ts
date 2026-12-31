@@ -326,7 +326,7 @@ function parseHorse(lines: string[]): RawHorse {
   // Clean "Lifetime Record ..." junk that sometimes attaches
   if (h.sire && /Lifetime Record/i.test(h.sire)) h.sire = h.sire.replace(/\s*Lifetime Record.*/i, '').trim() || null
 
-  m = blob.match(/(?m)^\s*(\d+\/\d+|\*?\d+(?:\.\d+)?\/1)\s+Tr:/) || blob.match(/(\d+\/\d+|\d+\/1)\s+Tr:/)
+  m = blob.match(/^\s*(\d+\/\d+|\*?\d+(?:\.\d+)?\/1)\s+Tr:/m) || blob.match(/(\d+\/\d+|\d+\/1)\s+Tr:/)
   h.ml = m ? m[1] : null
 
   m = blob.match(/\b(\d{3})\s+(?:[A-Za-z/]{1,6}\s+){0,2}?([cfghrm])\s+(\d)\b/i)
