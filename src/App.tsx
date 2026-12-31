@@ -279,7 +279,7 @@ export default function App() {
 
       {sheet && <Sheet weights={weights} temp={temp} onClose={() => setSheet(false)}
         onChange={(w, t) => setSettings({ weights: w, temp: t })}
-        onReset={() => setSettings({ weights: data.weights, temp: data.temperature })} />}
+        onReset={() => setSettings({ weights: bundled.weights, temp: bundled.temperature })} />}
     </div>
   )
 }
