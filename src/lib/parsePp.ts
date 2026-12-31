@@ -265,6 +265,8 @@ type RawHorse = {
   works: Array<{ date: string; f: number; trk: string; time: string; kind: string; rank: number; of: number }>
 }
 
+const SKIP_NAME = /^(Sire|Dam|Br|Own|Jock|Tr|PP|Lifetime|Claimed|Previously|POST|PURSE|Trk|GULFSTREAM|CHURCHILL|KEENELAND|SARATOGA)/i
+
 function parseHorse(lines: string[]): RawHorse {
   const h: RawHorse = { pps: [], works: [] }
   const blob = lines.join('\n')
@@ -286,6 +288,11 @@ function parseHorse(lines: string[]): RawHorse {
     h.jockey = mj[2].trim()
     h.j_starts = 0
   }
+  // Bare PP-N if jockey line was split oddly
+  if (h.pp == null) {
+    const ppOnly = blob.match(/\bPP-(\d+)\b/)
+    if (ppOnly) h.pp = +ppOnly[1]
+  }
 
   const m0 = blob.match(/Tr:\s+(.+?)\s+\(no starts\)/)
   if (m0) {
@@ -302,34 +309,39 @@ function parseHorse(lines: string[]): RawHorse {
     h.t_itm = +m[6]
   }
 
-  for (const l of lines.slice(0, 5)) {
-    const nm = l.match(/^\s+(\d{1,2})\s*[^A-Za-z0-9\s]?\s*([A-Z][A-Za-z'.\-() ]+?)(?:\s{2,}|$)/)
-    if (nm && !h.name) {
-      h.name = nm[2].trim()
-      h.pgm = +nm[1]
-    }
-  }
-  // Fallback: program number + name on denser layouts
-  if (!h.name) {
-    for (const l of lines.slice(0, 8)) {
-      const nm = l.match(/(?:^|\s)(\d{1,2})\s+([A-Z][A-Za-z'.\- ]{2,30}?)(?:\s{2,}|\s+\$|\s+Lifetime)/)
-      if (nm && !/^(Sire|Dam|Br|Own|Jock|Tr|PP)/.test(nm[2])) {
-        h.name = nm[2].trim()
+  // Name: "1 La Reine Guerriere   $12,500" or "5 Riyah Al Nil  $12,500"
+  const nameRes = [
+    /^\s*(\d{1,2})\s+([A-Z][A-Za-z'.\-()][A-Za-z'.\-() ]{1,40}?)\s+\$[\d,]+/,
+    /^\s*(\d{1,2})\s+[øÔÖ•]?\s*([A-Z][A-Za-z'.\-()][A-Za-z'.\-() ]{1,40}?)(?:\s{2,}|$)/,
+    /(?:^|\s)(\d{1,2})\s+([A-Z][A-Za-z'.\- ]{2,35}?)(?:\s{2,}|\s+\$|\s+Lifetime)/,
+  ]
+  for (const l of lines.slice(0, 12)) {
+    for (const re of nameRes) {
+      const nm = l.match(re)
+      if (nm && !SKIP_NAME.test(nm[2].trim())) {
+        h.name = nm[2].replace(/\s+/g, ' ').trim()
         h.pgm = +nm[1]
         break
       }
     }
+    if (h.name) break
   }
 
   m = blob.match(/Sire:\s+(.+?)(?:\s+\(\$|\s{2,})/)
   h.sire = m ? m[1].trim() : null
-  // Clean "Lifetime Record ..." junk that sometimes attaches
   if (h.sire && /Lifetime Record/i.test(h.sire)) h.sire = h.sire.replace(/\s*Lifetime Record.*/i, '').trim() || null
 
-  m = blob.match(/^\s*(\d+\/\d+|\*?\d+(?:\.\d+)?\/1)\s+Tr:/m) || blob.match(/(\d+\/\d+|\d+\/1)\s+Tr:/)
+  // ML sits on the trainer line: "12/1  Tr: ..." or "9/5 Tr: ..."
+  m =
+    blob.match(/(\d+\/\d+|\d+\/1)\s+Tr:/) ||
+    blob.match(/^\s*(\d+\/\d+|\*?\d+(?:\.\d+)?\/1)\s+Tr:/m) ||
+    blob.match(/\b(\d+\/\d+)\s+(?:Tr:|ML)/)
   h.ml = m ? m[1] : null
 
-  m = blob.match(/\b(\d{3})\s+(?:[A-Za-z/]{1,6}\s+){0,2}?([cfghrm])\s+(\d)\b/i)
+  // Weight / sex / age: "L119 B f 3" or "122 B g 3" or "L115 Gr/ro g 3"
+  m =
+    blob.match(/\bL?(\d{3})\s+(?:[A-Za-z/]{1,8}\s+)?([cfghrm])\s+(\d)\b/i) ||
+    blob.match(/\bL?(\d{3})\s+([cfghrm])\s+(\d)\b/i)
   if (m) {
     h.weight = +m[1]
     h.sex = m[2].toLowerCase()
@@ -387,9 +399,14 @@ function splitRaces(txt: string): string[] {
     if (/CR:\s+\d+\s+\(Par of/.test(pages[i])) starts.push(i)
   }
   if (starts.length === 0) {
-    // Some extracts put CR on a different line; fall back to race headers
     for (let i = 0; i < pages.length; i++) {
-      if (/POST\s+•/.test(pages[i]) && /PURSE\s+\$/.test(pages[i])) starts.push(i)
+      if (/POST\s+[•·]/.test(pages[i]) && /PURSE\s+\$/.test(pages[i])) starts.push(i)
+    }
+  }
+  // Fallback: big race number at top of page next to track name
+  if (starts.length === 0) {
+    for (let i = 0; i < pages.length; i++) {
+      if (/^\s*\d{1,2}\s+[A-Z][A-Z ]+(?:PARK|DOWNS)/m.test(pages[i])) starts.push(i)
     }
   }
   const bounds = [...starts, pages.length]
@@ -404,10 +421,23 @@ type RawRace = {
   horses: RawHorse[]
 }
 
+/** Prefer the richer of two parses for the same program number. */
+function richerHorse(a: RawHorse, b: RawHorse): RawHorse {
+  const score = (h: RawHorse) =>
+    (h.name && !/^Horse\s+\d+$/i.test(h.name) ? 8 : 0) +
+    (h.jockey ? 4 : 0) +
+    (h.trainer ? 4 : 0) +
+    (h.ml ? 2 : 0) +
+    (h.sire ? 1 : 0) +
+    h.pps.length * 3 +
+    h.works.length
+  return score(a) >= score(b) ? a : b
+}
+
 function parseRace(body: string): RawRace {
   const r: RawRace = { dist_surface: null, cr: 0, par: '', purse: null, horses: [] }
-  let m = body.match(/POST\s+•\s+(.+?)\s{2,}/)
-  if (!m) m = body.match(/POST\s+•\s+([^\n]+)/)
+  let m = body.match(/POST\s+[•·]\s+(.+?)\s{2,}/)
+  if (!m) m = body.match(/POST\s+[•·]\s+([^\n]+)/)
   r.dist_surface = m ? m[1].trim() : null
   m = body.match(/CR:\s+(\d+)\s+\(Par of ([\d:.]+)\)/)
   if (m) {
@@ -418,36 +448,92 @@ function parseRace(body: string): RawRace {
   r.purse = m ? m[1] : null
 
   const lines = body.split('\n')
-  // Horse block starts: weight + sex/age or "Sire:" nearby with PP-
-  const idx: number[] = []
+
+  // Primary anchors: every PP-N line (stable across Equibase layouts)
+  const ppIdx: { line: number; pp: number }[] = []
   for (let i = 0; i < lines.length; i++) {
-    const l = lines[i]
-    if (
-      /^\s*[øÔÖ•]?\s*\d{3}\s+(?:Sire:|[A-Za-z/ ]{1,12}?\s+[cfghrm]\s+\d)/i.test(l) ||
-      (/\bPP-\d+/.test(l) && /Jock:/.test(l))
-    ) {
-      // Prefer the line that has the horse number/name a few lines above PP
-      let start = i
-      for (let j = i; j >= Math.max(0, i - 6); j--) {
-        if (/^\s*\d{1,2}\s+[A-Z][A-Za-z]/.test(lines[j]) || /^\s+\d{1,2}\s+[øÔÖ•]?\s*[A-Z]/.test(lines[j])) {
+    const pm = lines[i].match(/\bPP-(\d+)\b/)
+    if (pm) ppIdx.push({ line: i, pp: +pm[1] })
+  }
+
+  const rawHorses: RawHorse[] = []
+
+  if (ppIdx.length > 0) {
+    for (let k = 0; k < ppIdx.length; k++) {
+      const ppLine = ppIdx[k].line
+      // Walk back a few lines to include name / weight / sire header
+      let start = ppLine
+      for (let j = ppLine; j >= Math.max(0, ppLine - 10); j--) {
+        const l = lines[j]
+        if (
+          /^\s*\d{1,2}\s+[A-Z][A-Za-z'.\-]/.test(l) ||
+          /\bL?\d{3}\s+.*\b[cfghrm]\s+\d\b/i.test(l) ||
+          /\bSire:\s+/.test(l)
+        ) {
           start = j
+          // keep walking for name line just above weight/sire
+          for (let j2 = j; j2 >= Math.max(0, j - 3); j2--) {
+            if (/^\s*\d{1,2}\s+[A-Z][A-Za-z'.\-]/.test(lines[j2])) {
+              start = j2
+              break
+            }
+          }
           break
         }
       }
-      if (!idx.includes(start)) idx.push(start)
+      // End at next PP block (or end of race), but not before this PP's own content
+      const nextPp = k + 1 < ppIdx.length ? ppIdx[k + 1].line : lines.length
+      // Next block's header may start a few lines before its PP
+      let end = nextPp
+      if (k + 1 < ppIdx.length) {
+        for (let j = nextPp; j >= Math.max(ppLine + 1, nextPp - 10); j--) {
+          if (
+            /^\s*\d{1,2}\s+[A-Z][A-Za-z'.\-]/.test(lines[j]) ||
+            /\bL?\d{3}\s+.*\b[cfghrm]\s+\d\b/i.test(lines[j])
+          ) {
+            end = j
+            break
+          }
+        }
+      }
+      if (end <= start) end = nextPp
+      const horse = parseHorse(lines.slice(start, end))
+      if (horse.pp == null) horse.pp = ppIdx[k].pp
+      rawHorses.push(horse)
+    }
+  } else {
+    // Fallback: weight/sex/Sire headers when PP- lines are missing
+    const idx: number[] = []
+    for (let i = 0; i < lines.length; i++) {
+      if (/\bL?\d{3}\s+.*\b[cfghrm]\s+\d\b/i.test(lines[i]) && /Sire:/i.test(lines[i])) {
+        let start = i
+        for (let j = i; j >= Math.max(0, i - 4); j--) {
+          if (/^\s*\d{1,2}\s+[A-Z][A-Za-z]/.test(lines[j])) {
+            start = j
+            break
+          }
+        }
+        if (!idx.length || start - idx[idx.length - 1] > 3) idx.push(start)
+      }
+    }
+    for (let k = 0; k < idx.length; k++) {
+      const i = idx[k]
+      const j = k + 1 < idx.length ? idx[k + 1] : lines.length
+      rawHorses.push(parseHorse(lines.slice(i, j)))
     }
   }
-  // Deduplicate overlapping starts
-  idx.sort((a, b) => a - b)
-  const starts = idx.filter((v, i) => i === 0 || v - idx[i - 1] > 3)
 
-  for (let k = 0; k < starts.length; k++) {
-    const i = starts[k]
-    const j = k + 1 < starts.length ? starts[k + 1] : lines.length
-    r.horses.push(parseHorse(lines.slice(i, j)))
+  // Dedupe by program number — keep the richest parse
+  const byPp = new Map<number, RawHorse>()
+  for (const h of rawHorses) {
+    const pp = h.pp ?? h.pgm
+    if (pp == null) continue
+    h.pp = pp
+    const prev = byPp.get(pp)
+    byPp.set(pp, prev ? richerHorse(prev, h) : h)
   }
 
-  // Ensure pp numbers
+  r.horses = [...byPp.values()].sort((a, b) => (a.pp ?? 0) - (b.pp ?? 0))
   r.horses.forEach((h, i) => {
     if (h.pp == null) h.pp = h.pgm ?? i + 1
     if (!h.name) h.name = `Horse ${h.pp}`
