@@ -296,10 +296,10 @@ export function parsePP(text: string): ParseResult {
 }
 
 // Text extraction: the parser depends on pdftotext's column layout, so the real
-// pdftotext runs in a worker (public/pdftotext).
+// pdftotext runs in a worker (Public/Pdftotext).
 function extractPdfText(buf: ArrayBuffer): Promise<string> {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(`${import.meta.env.BASE_URL}pdftotext/worker.js`)
+    const worker = new Worker(`${import.meta.env.BASE_URL}Pdftotext/worker.js`)
     const timer = setTimeout(() => done(() => reject(new Error('Reading the PDF took too long.'))), 60000)
     const done = (fn: () => void) => { clearTimeout(timer); worker.terminate(); fn() }
     worker.onmessage = e => done(() => (e.data.error ? reject(new Error(e.data.error)) : resolve(e.data.text)))
