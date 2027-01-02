@@ -1,5 +1,6 @@
 // Turns the layout text of a TVG/Equibase past-performance PDF into a card.
 // Port of tools/parse_pp.py, plus the scoring features and running style.
+import { isEquibase, parseEquibase } from './parseEquibase'
 import type { CardData, Horse, PP, Race, Style, Work } from './types'
 
 export interface ParseResult { card: CardData; warnings: string[] }
@@ -41,8 +42,8 @@ function margin(s: string): number | null {
 }
 
 // A running-line call is position and lengths run together, e.g. 52½ = 5th, 2½ lengths.
-interface Call { pos: number; len: number }
-function readCalls(tokens: string[], field: number): Call[] {
+export interface Call { pos: number; len: number }
+export function readCalls(tokens: string[], field: number): Call[] {
   const out: Call[] = []
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]
@@ -80,7 +81,7 @@ function finishFrom(tok: string | undefined, name: string, chart: string | null)
   return cands.length === 1 ? cands[0] : null
 }
 
-interface Line extends PP { distRaw: string; clsRaw: string; calls: Call[] }
+export interface Line extends PP { distRaw: string; clsRaw: string; calls: Call[] }
 
 function cleanClass(t: string): string {
   const ms = [...t.matchAll(/(\d)([×x]?)\s*[^\sA-Za-z0-9:]?\s*(Stk|Msw|Mcl|Clm|Aoc|Alw|Moc|Soc|Oc|OC|Md)(\S*)((?:\s+\S*K\S*)?)((?:\s+G\d)?)/g)]
@@ -143,7 +144,7 @@ const unjam = (s: string) => s.replace(/(\d+)\/(\d+)(?=[A-Z][a-z]{2}\d{2})/g, (_
 })
 
 const STYLE_RUNS = 4
-function runningStyle(lines: Line[]): { style: Style | null; earlyLen: number | null; lateGain: number | null; paceRuns: number } {
+export function runningStyle(lines: Line[]): { style: Style | null; earlyLen: number | null; lateGain: number | null; paceRuns: number } {
   const runs = lines.filter(p => p.calls.length >= 2).slice(0, STYLE_RUNS)
   if (!runs.length) return { style: null, earlyLen: null, lateGain: null, paceRuns: 0 }
   const behind = (c: Call) => (c.pos === 1 ? -c.len : Math.min(c.len, 25))
@@ -156,7 +157,7 @@ function runningStyle(lines: Line[]): { style: Style | null; earlyLen: number | 
   return { style, earlyLen: r2(early), lateGain: r2(gain), paceRuns: runs.length }
 }
 
-function parseDate(s: string): number | null {
+export function parseDate(s: string): number | null {
   const m = s.match(/^(\d{1,2})([A-Z][a-z]{2})(\d{2})$/)
   if (!m || MONTHS.indexOf(m[2]) < 0) return null
   return Date.UTC(2000 + +m[3], MONTHS.indexOf(m[2]), +m[1])
@@ -232,16 +233,17 @@ function parseHorse(lines: string[], cr: number, raceDay: number) {
   return { horse, missed }
 }
 
-function furlongs(dist: string): number {
+export function furlongs(dist: string): number {
   const m = dist.match(/^([\d]+)?\s*([½¼¾⅛]|\d+\/\d+)?\s*(Mile|Furlong)/)
   if (!m) return 8
   const part = m[2] ? (m[2].includes('/') ? +m[2].split('/')[0] / +m[2].split('/')[1] : ({ ...FRAC, '⅛': 0.125 } as Record<string, number>)[m[2]]) : 0
   return (Number(m[1] || 0) + part) * (m[3] === 'Mile' ? 8 : 1)
 }
 
-const titleCase = (s: string) => s.toLowerCase().replace(/\b\w/g, c => c.toUpperCase())
+export const titleCase = (s: string) => s.toLowerCase().replace(/\b\w/g, c => c.toUpperCase())
 
 export function parsePP(text: string): ParseResult {
+  if (isEquibase(text)) return parseEquibase(text)
   const warnings: string[] = []
   const header = text.match(/([A-Z][A-Z .']+?) - (?:MON|TUES|WEDNES|THURS|FRI|SATUR|SUN)DAY, ([A-Z]+) (\d{1,2}), (\d{4})/)
   if (!header) throw new Error('This does not look like a TVG/Equibase past-performance PDF (no track and date heading found).')
