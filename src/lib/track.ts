@@ -1,9 +1,9 @@
 // A one-mile oval measured in furlongs, run counterclockwise. t is the distance along the oval from the finish wire.
 export const C = 8
 export const PX = 110            // pixels per furlong
-export const R = 70              // centerline turn radius in pixels
+export const R = 76              // centerline turn radius in pixels
 export const HALF = 110          // half the straight length in pixels
-export const BAND = 80           // track width in pixels
+export const BAND = 100          // track width in pixels
 const WIRE_X = HALF - 0.25 * PX  // the wire sits 1.75 furlongs into the stretch
 
 export function pathPoint(tIn: number, off: number) {

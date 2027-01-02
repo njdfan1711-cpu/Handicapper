@@ -42,6 +42,13 @@ export function simulateMany(h: SimHorse[], n = SIM.nSims, seed = 20260101) {
   return { runs, win: win.map(w => w / n), avgFinish: avgFinish.map(a => a / n) }
 }
 
+// Horses for the simulation. A horse with no running style is given the field's average early position.
+export function toSimHorses(early: (number | null)[], abilities: number[]): SimHorse[] {
+  const known = early.filter((x): x is number => x !== null)
+  const mean = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 6
+  return abilities.map((ability, i) => ({ ability, earlyLen: early[i] ?? mean }))
+}
+
 export function behindAt(f: number, f1: number, L1: number, F: number) {
   if (f <= f1) return L1 * Math.pow(Math.max(f, 0) / f1, 0.8)
   const t = Math.min(1, (f - f1) / (1 - f1))
