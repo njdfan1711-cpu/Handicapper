@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import raw from './data/cards.json'
 import type { CardData, CardsFile, Factor, Race, Weights } from './lib/types'
-import { FACTORS, FACTOR_LABEL, scoreRace, topCombos, type Scored } from './lib/score'
+import { FACTORS, FACTOR_LABEL, scoreRace, consensus, ability, topCombos, type Scored } from './lib/score'
 import { STYLE_NAME, scenarioText } from './lib/pace'
 import { CLOTH } from './lib/cloth'
 import { parsePpPdf } from './lib/parsePp'
 import SimPanel from './SimPanel'
+import { simulateMany, toSimHorses } from './lib/sim'
 
 const bundled = raw as unknown as CardsFile
 const STORE = 'handicapper.settings.v1'
 const SCR = 'handicapper.scratches.v2'
 const UPLOADED = 'handicapper.uploaded.v2'
+const ML_DEFAULT = 0.6
 
 function Cloth({ n }: { n: number }) {
   const [bg, fg] = CLOTH[n] ?? ['#888', '#fff']
@@ -40,12 +42,12 @@ const pct = (p: number) => (p * 100 >= 10 ? (p * 100).toFixed(0) : (p * 100).toF
 const modelOdds = (p: number) => { const o = (1 - p) / p; return (o < 10 ? o.toFixed(1) : o.toFixed(0)) + '-1' }
 const styleClass = (s: string | null) => (s ? 's-' + s.replace('/', '') : 's-none')
 
-function loadSettings(): { weights: Weights; temp: number } {
+function loadSettings(): { weights: Weights; temp: number; mlShare: number } {
   try {
     const s = JSON.parse(localStorage.getItem(STORE) || 'null')
-    if (s && s.weights && typeof s.temp === 'number') return { weights: { ...bundled.weights, ...s.weights }, temp: s.temp }
+    if (s && s.weights && typeof s.temp === 'number') return { weights: { ...bundled.weights, ...s.weights }, temp: s.temp, mlShare: typeof s.mlShare === 'number' ? s.mlShare : ML_DEFAULT }
   } catch { /* ignore */ }
-  return { weights: bundled.weights, temp: bundled.temperature }
+  return { weights: bundled.weights, temp: bundled.temperature, mlShare: ML_DEFAULT }
 }
 function loadScratches(): Record<string, number[]> {
   try { return JSON.parse(localStorage.getItem(SCR) || '{}') || {} } catch { return {} }
@@ -66,13 +68,13 @@ export default function App() {
   const [mode, setMode] = useState<(typeof MODES)[number]['key']>('win')
   const [openPP, setOpenPP] = useState<number | null>(null)
   const [sheet, setSheet] = useState(false)
-  const [{ weights, temp }, setSettings] = useState(loadSettings)
+  const [{ weights, temp, mlShare }, setSettings] = useState(loadSettings)
   const [scratches, setScratches] = useState<Record<string, number[]>>(loadScratches)
   const [uploadStatus, setUploadStatus] = useState<'idle' | 'working' | 'ok' | 'err'>('idle')
   const [uploadMsg, setUploadMsg] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
 
-  useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify({ weights, temp })) } catch { /* ignore */ } }, [weights, temp])
+  useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify({ weights, temp, mlShare })) } catch { /* ignore */ } }, [weights, temp, mlShare])
   useEffect(() => { try { localStorage.setItem(SCR, JSON.stringify(scratches)) } catch { /* ignore */ } }, [scratches])
   useEffect(() => {
     try { localStorage.setItem(UPLOADED, JSON.stringify(uploaded)) } catch { /* ignore — quota */ }
@@ -99,7 +101,9 @@ export default function App() {
       return { ...s, [key]: cur.includes(pp) ? cur.filter(x => x !== pp) : [...cur, pp] }
     })
   }
-  const scored = useMemo(() => scoreRace(active, normW, temp), [active, normW, temp])
+  const rated = useMemo(() => scoreRace(active, normW, temp), [active, normW, temp])
+  const sim = useMemo(() => simulateMany(toSimHorses(rated.map(s => s.horse.earlyLen), rated.map(s => ability(s, normW)))), [rated, normW])
+  const scored = useMemo(() => consensus(rated, sim.win, mlShare), [rated, sim, mlShare])
   const ranked = useMemo(() => [...scored].sort((a, b) => b.prob - a.prob), [scored])
   const m = MODES.find(x => x.key === mode)!
   const combos = useMemo(() => topCombos(scored.map(s => s.prob), m.k, m.k === 1 ? 3 : 4), [scored, m.k])
@@ -238,18 +242,18 @@ export default function App() {
                 </span>
                 <span className="cp">
                   <b>{pct(c.p)}</b>
-                  {m.k === 1 && <i>model odds {modelOdds(c.p)}</i>}
+                  {m.k === 1 && <i>odds {modelOdds(c.p)}</i>}
                 </span>
               </li>
             ))}
           </ol>
-          <p className="note">Combinations use the model's win chances, so exotic percentages are estimates, not odds.</p>
+          <p className="note">One consensus of factor ratings, pace simulation and the morning line ({Math.round(mlShare * 100)}%, change it under Weights). Exotic percentages are estimates, not odds.</p>
           <details className="help">
             <summary>How to read this</summary>
             <ul>
-              <li><b>Big %</b>: the model's chance this horse wins, after comparing it with the rest of the field.</li>
-              <li><b>Model odds</b>: that chance as odds. 2.0-1 means about a 1 in 3 chance.</li>
-              <li><b>ML and pts</b>: the morning line, then how many percentage points the model is above (+) or below (−) what the morning line implies.</li>
+              <li><b>Big %</b>: this horse's chance to win, combining factor ratings, the pace simulation and the morning line. The picks, field list and track finish all use this number.</li>
+              <li><b>Odds</b>: that chance as odds. 2.0-1 means about a 1 in 3 chance.</li>
+              <li><b>ML and pts</b>: the morning line, then how many percentage points the model (before the morning line) is above (+) or below (−) what the morning line implies.</li>
               <li><b>Factor numbers</b>: how the horse ranks against this field on each factor. 0 is average, and a factor with no data counts as 0.</li>
               <li><b>E, E/P, P, S</b>: running style from recent races. E wants the lead, E/P sits just off it, P is mid-pack, S is a closer.</li>
               <li><b>Pace fit</b>: scores each style against this field's pace matchup. It is off by default because it has not shown an edge in testing.</li>
@@ -257,10 +261,10 @@ export default function App() {
           </details>
         </section>
 
-        {scored.length >= 2 && <SimPanel key={key} race={race} scored={scored} weights={normW} />}
+        {scored.length >= 2 && <SimPanel key={key} race={race} scored={scored} runs={sim.runs} />}
 
         <section className="field" aria-label="Field ranked by model">
-          <div className="fieldhead"><span>Horse</span><span>Model vs morning line</span></div>
+          <div className="fieldhead"><span>Horse</span><span>Win % · value vs morning line</span></div>
           {ranked.map(s => <Row key={s.horse.pp} s={s} open={openPP === s.horse.pp} toggle={() => setOpenPP(openPP === s.horse.pp ? null : s.horse.pp)} max={ranked[0].prob} onScratch={() => toggleScratch(s.horse.pp)} />)}
           {scratchedHorses.length > 0 && (
             <div className="scratched">
@@ -277,16 +281,17 @@ export default function App() {
         </section>
       </main>
 
-      {sheet && <Sheet weights={weights} temp={temp} onClose={() => setSheet(false)}
-        onChange={(w, t) => setSettings({ weights: w, temp: t })}
-        onReset={() => setSettings({ weights: bundled.weights, temp: bundled.temperature })} />}
+      {sheet && <Sheet weights={weights} temp={temp} mlShare={mlShare} onClose={() => setSheet(false)}
+        onChange={(w, t, m) => setSettings({ weights: w, temp: t, mlShare: m })}
+        onReset={() => setSettings({ weights: bundled.weights, temp: bundled.temperature, mlShare: ML_DEFAULT })} />}
     </div>
   )
 }
 
 function Row({ s, open, toggle, max, onScratch }: { s: Scored; open: boolean; toggle: () => void; max: number; onScratch: () => void }) {
   const h = s.horse
-  const edge = s.mlProb === null ? null : (s.prob - s.mlProb) * 100
+  const model = s.modelProb ?? s.prob
+  const edge = s.mlProb === null ? null : (model - s.mlProb) * 100
   return (
     <article className={`row ${open ? 'open' : ''}`}>
       <button className="rowbtn" aria-expanded={open} onClick={toggle}>
@@ -343,25 +348,31 @@ function Detail({ s, onScratch }: { s: Scored; onScratch: () => void }) {
   )
 }
 
-function Sheet({ weights, temp, onChange, onReset, onClose }: {
-  weights: Weights; temp: number; onChange: (w: Weights, t: number) => void; onReset: () => void; onClose: () => void
+function Sheet({ weights, temp, mlShare, onChange, onReset, onClose }: {
+  weights: Weights; temp: number; mlShare: number; onChange: (w: Weights, t: number, m: number) => void; onReset: () => void; onClose: () => void
 }) {
   const sum = FACTORS.reduce((s, f) => s + (weights[f] ?? 0), 0) || 1
   return (
     <div className="scrim" onClick={onClose}>
       <div className="sheet" role="dialog" aria-label="Model weights" onClick={e => e.stopPropagation()}>
         <div className="sheethead"><h3>Model weights</h3><button className="ghost" onClick={onClose}>Done</button></div>
-        <p className="note">Weights are relative. Each slider's share of the total is shown on the right. The simulation uses these weights (except Pace fit) as each horse's ability.</p>
+        <p className="note">Weights are relative. Each slider's share of the total is shown on the right. The simulation uses these weights as each horse's ability, and handles pace itself.</p>
         {FACTORS.map(f => (
           <label key={f} className="slider">
             <span>{FACTOR_LABEL[f]}</span>
-            <input type="range" min={0} max={0.6} step={0.01} value={weights[f] ?? 0} onChange={e => onChange({ ...weights, [f]: Number(e.target.value) }, temp)} />
+            <input type="range" min={0} max={0.6} step={0.01} value={weights[f] ?? 0} onChange={e => onChange({ ...weights, [f]: Number(e.target.value) }, temp, mlShare)} />
             <b>{Math.round(((weights[f] ?? 0) / sum) * 100)}%</b>
           </label>
         ))}
         <label className="slider">
+          <span>Morning line</span>
+          <input type="range" min={0} max={1} step={0.05} value={mlShare} onChange={e => onChange(weights, temp, Number(e.target.value))} />
+          <b>{Math.round(mlShare * 100)}%</b>
+        </label>
+        <p className="note">How much the win picks lean on the morning line. 0% is the model alone (factor ratings and pace simulation).</p>
+        <label className="slider">
           <span>Favorite strength</span>
-          <input type="range" min={0.4} max={2} step={0.05} value={temp} onChange={e => onChange(weights, Number(e.target.value))} />
+          <input type="range" min={0.4} max={2} step={0.05} value={temp} onChange={e => onChange(weights, Number(e.target.value), mlShare)} />
           <b>{temp.toFixed(2)}</b>
         </label>
         <p className="note">Lower values give the top-rated horses a bigger share of the win chance.</p>
